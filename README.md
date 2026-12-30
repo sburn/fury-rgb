@@ -21,6 +21,15 @@ sudo modprobe i2c-i801
 > **Note for some motherboards:** If `i2cdetect -l` shows no SMBus adapters due to ACPI resource conflicts, add `acpi_enforce_resources=lax` to `GRUB_CMDLINE_LINUX_DEFAULT` in `/etc/default/grub` and run `sudo update-grub`.
 
 ## Installation
+
+### Via pipx / pip (Recommended)
+```bash
+pipx install fury-rgb
+# To allow running with sudo:
+sudo ln -sf ~/.local/bin/fury-rgb /usr/local/bin/fury-rgb
+```
+
+### Standalone script
 ```bash
 sudo install -m 755 fury_rgb.py /usr/local/bin/fury-rgb
 ```
