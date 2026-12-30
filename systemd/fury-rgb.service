@@ -1,0 +1,14 @@
+[Unit]
+Description=Configure Kingston FURY DDR5 RGB lighting
+After=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStartPre=/sbin/modprobe i2c-dev
+ExecStartPre=-/sbin/modprobe i2c-piix4
+ExecStartPre=-/sbin/modprobe i2c-i801
+ExecStart=/usr/local/bin/fury-rgb static -c 255,110,15 -b 40
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
