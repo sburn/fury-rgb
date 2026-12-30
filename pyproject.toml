@@ -8,6 +8,7 @@ version = "0.1.0"
 description = "Lightweight Linux CLI controller for Kingston FURY Beast/Renegade DDR5 RGB"
 readme = "README.md"
 requires-python = ">=3.8"
+dependencies = ["smbus2>=0.4.3"]
 license = {text = "MIT"}
 scripts = {fury-rgb = "fury_rgb:main"}
 

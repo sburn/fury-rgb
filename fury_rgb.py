@@ -9,8 +9,11 @@ import time
 
 try:
     import smbus
-except ImportError as exc:
-    raise SystemExit("Error: python3-smbus is required (sudo apt install python3-smbus)") from exc
+except ImportError:
+    try:
+        import smbus2 as smbus
+    except ImportError as exc:
+        raise SystemExit("Error: python3-smbus or smbus2 is required") from exc
 
 __version__ = "0.1.0"
 
@@ -23,9 +26,6 @@ REG_COLOR_MODE = 0x30
 REG_R = 0x31
 REG_G = 0x32
 REG_B = 0x33
-
-# Potential I2C addresses for Kingston FURY DDR5 RGB controllers (slots A1..B2)
-CANDIDATE_ADDRS = [0x60, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67]
 
 MODES = {
     "static":   0x00,
@@ -60,10 +60,10 @@ def detect_smbus() -> int:
             adapters.append(bus_num)
     if adapters:
         return adapters[0]
-    raise RuntimeError("No SMBus adapter found. Ensure 'i2c-dev' and 'i2c-piix4'/'i2c-i801' modules are loaded.")
+    raise RuntimeError("No SMBus adapter found. Load 'i2c-dev' and 'i2c-piix4'/'i2c-i801'.")
 
 
-def write_reg(bus: smbus.SMBus, addr: int, reg: int, val: int, retries: int = 5) -> None:
+def write_reg(bus, addr: int, reg: int, val: int, retries: int = 5) -> None:
     for i in range(1, retries + 1):
         try:
             bus.write_byte_data(addr, reg, val)
@@ -74,10 +74,17 @@ def write_reg(bus: smbus.SMBus, addr: int, reg: int, val: int, retries: int = 5)
     raise RuntimeError(f"Failed to write 0x{reg:02X}=0x{val:02X} to I2C address 0x{addr:02X}")
 
 
-def detect_dimms(bus: smbus.SMBus) -> list[int]:
-    """Probe candidate addresses for Kingston FURY DDR5 RGB controllers (signature 0x5A)."""
+def detect_dimms(bus, bus_num: int) -> list[int]:
+    """Safely detect Kingston FURY RGB controllers only for populated SPD DIMM slots (0x50-0x57 -> +0x10)."""
+    candidate_addrs = []
+    for dev_path in sorted(glob.glob(f"/sys/bus/i2c/devices/{bus_num}-005[0-7]")):
+        match = re.search(r"-00(5[0-7])$", dev_path)
+        if match:
+            spd_addr = int(match.group(1), 16)
+            candidate_addrs.append(spd_addr + 0x10)
+
     found = []
-    for addr in CANDIDATE_ADDRS:
+    for addr in candidate_addrs:
         try:
             bus.write_byte_data(addr, REG_CTRL, 0x53)
             time.sleep(0.02)
@@ -98,7 +105,7 @@ def parse_color(color_str: str) -> tuple[int, int, int]:
     return parts[0], parts[1], parts[2]
 
 
-def print_status(bus: smbus.SMBus, addrs: list[int]) -> None:
+def print_status(bus, addrs: list[int]) -> None:
     for addr in addrs:
         write_reg(bus, addr, REG_CTRL, 0x53)
         sig = bus.read_byte_data(addr, REG_MODE)
@@ -132,50 +139,53 @@ def main() -> None:
     bus_num = args.bus if args.bus is not None else detect_smbus()
     bus = smbus.SMBus(bus_num)
 
-    if args.addrs:
-        addrs = [int(x.strip(), 0) for x in args.addrs.split(",") if x.strip()]
-    else:
-        addrs = detect_dimms(bus)
-        if not addrs:
-            raise SystemExit(
-                f"No Kingston FURY DDR5 RGB modules detected on i2c-{bus_num}. "
-                "Try specifying --bus and --addrs manually (e.g. --bus 0 --addrs 0x61,0x63)."
-            )
-
-    if args.mode == "status":
-        print(f"Using SMBus i2c-{bus_num}")
-        print_status(bus, addrs)
-        return
-
-    r, g, b = parse_color(args.color)
-    brightness = max(0, min(100, args.brightness))
-    speed = max(1, min(11, args.speed))
-    direction = 0x00 if args.direction == "up" else 0x01
-
-    for addr in addrs:
-        write_reg(bus, addr, REG_CTRL, 0x53)
-        if args.mode == "off":
-            write_reg(bus, addr, REG_MODE, MODES["static"])
-            write_reg(bus, addr, REG_COLOR_MODE, 0x00)
-            write_reg(bus, addr, REG_R, 0)
-            write_reg(bus, addr, REG_G, 0)
-            write_reg(bus, addr, REG_B, 0)
-            write_reg(bus, addr, REG_BRIGHT, 0)
+    try:
+        if args.addrs:
+            addrs = [int(x.strip(), 0) for x in args.addrs.split(",") if x.strip()]
         else:
-            mode_code = MODES[args.mode]
-            write_reg(bus, addr, REG_MODE, mode_code)
-            write_reg(bus, addr, REG_BRIGHT, brightness)
-            write_reg(bus, addr, REG_SPEED, speed)
-            write_reg(bus, addr, REG_DIR, direction)
-            if args.mode in ("static", "breath", "slide", "wind", "comet", "rain"):
+            addrs = detect_dimms(bus, bus_num)
+            if not addrs:
+                raise SystemExit(
+                    f"No Kingston FURY DDR5 RGB modules detected on i2c-{bus_num}. "
+                    "Ensure 'spd5118' is loaded or pass --bus and --addrs manually."
+                )
+
+        if args.mode == "status":
+            print(f"Using SMBus i2c-{bus_num}")
+            print_status(bus, addrs)
+            return
+
+        r, g, b = parse_color(args.color)
+        brightness = max(0, min(100, args.brightness))
+        speed = max(1, min(11, args.speed))
+        direction = 0x00 if args.direction == "up" else 0x01
+
+        for addr in addrs:
+            write_reg(bus, addr, REG_CTRL, 0x53)
+            if args.mode == "off":
+                write_reg(bus, addr, REG_MODE, MODES["static"])
                 write_reg(bus, addr, REG_COLOR_MODE, 0x00)
-                write_reg(bus, addr, REG_R, r)
-                write_reg(bus, addr, REG_G, g)
-                write_reg(bus, addr, REG_B, b)
+                write_reg(bus, addr, REG_R, 0)
+                write_reg(bus, addr, REG_G, 0)
+                write_reg(bus, addr, REG_B, 0)
+                write_reg(bus, addr, REG_BRIGHT, 0)
             else:
-                write_reg(bus, addr, REG_COLOR_MODE, 0x01)
-        write_reg(bus, addr, REG_CTRL, 0x44)
-        time.sleep(0.03)
+                mode_code = MODES[args.mode]
+                write_reg(bus, addr, REG_MODE, mode_code)
+                write_reg(bus, addr, REG_BRIGHT, brightness)
+                write_reg(bus, addr, REG_SPEED, speed)
+                write_reg(bus, addr, REG_DIR, direction)
+                if args.mode in ("static", "breath", "slide", "wind", "comet", "rain"):
+                    write_reg(bus, addr, REG_COLOR_MODE, 0x00)
+                    write_reg(bus, addr, REG_R, r)
+                    write_reg(bus, addr, REG_G, g)
+                    write_reg(bus, addr, REG_B, b)
+                else:
+                    write_reg(bus, addr, REG_COLOR_MODE, 0x01)
+            write_reg(bus, addr, REG_CTRL, 0x44)
+            time.sleep(0.03)
+    finally:
+        bus.close()
 
 
 if __name__ == "__main__":
